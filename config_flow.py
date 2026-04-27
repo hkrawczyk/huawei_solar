@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from typing import Any
@@ -46,6 +47,18 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 CONF_MANUAL_PATH = "Enter Manually"
+TCP_POST_CONNECT_DELAY_SECONDS = 1.0
+
+
+async def _settle_tcp_connection(host: str, port: int) -> None:
+    """Give Huawei dongles a moment before the first Modbus request."""
+    _LOGGER.debug(
+        "Waiting %.1fs after TCP connect to Huawei Solar device at %s:%s",
+        TCP_POST_CONNECT_DELAY_SECONDS,
+        host,
+        port,
+    )
+    await asyncio.sleep(TCP_POST_CONNECT_DELAY_SECONDS)
 
 
 async def validate_serial_setup(port: str, unit_ids: list[int]) -> dict[str, Any]:
@@ -109,6 +122,7 @@ async def validate_network_setup_auto_slave_discovery(
     )
     try:
         await client.connect()
+        await _settle_tcp_connection(host, port)
         device_infos = await get_device_infos(client)
         _LOGGER.info("Received %d device infos", len(device_infos))
 
@@ -216,6 +230,7 @@ async def validate_network_setup(
     )
     try:
         await client.connect()
+        await _settle_tcp_connection(host, port)
         device = await create_device_instance(client)
 
         _LOGGER.info(
@@ -278,6 +293,7 @@ async def validate_network_setup_login(
     try:
         # these parameters have already been tested in validate_input, so this should work fine!
         await client.connect()
+        await _settle_tcp_connection(host, port)
         bridge = await create_device_instance(client)
 
         assert isinstance(bridge, HuaweiSolarDeviceWithLogin)
@@ -549,7 +565,35 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors["base"] = "slave_cannot_connect"
                 except ReadException:
                     _LOGGER.exception("Read exception while connecting via TCP")
-                    errors["base"] = "read_error"
+                    _LOGGER.info(
+                        "TCP auto-discovery failed; falling back to default slave ID %s",
+                        DEFAULT_SERIAL_SLAVE_ID,
+                    )
+                    await asyncio.sleep(TCP_POST_CONNECT_DELAY_SECONDS)
+                    try:
+                        self._slave_ids = [DEFAULT_SERIAL_SLAVE_ID]
+                        info = await validate_network_setup(
+                            host=self._host,
+                            port=self._port,
+                            unit_ids=self._slave_ids,
+                            elevated_permissions=self._elevated_permissions,
+                        )
+                    except (ConnectionException, ModbusConnectionError):
+                        errors["base"] = "cannot_connect"
+                    except DeviceException:
+                        errors["base"] = "slave_cannot_connect"
+                    except ReadException:
+                        _LOGGER.exception(
+                            "Read exception while connecting via TCP fallback slave ID %s",
+                            DEFAULT_SERIAL_SLAVE_ID,
+                        )
+                        errors["base"] = "read_error"
+                    except Exception:  # allowed in config flow
+                        _LOGGER.exception(
+                            "Unexpected exception while connecting via TCP fallback slave ID %s",
+                            DEFAULT_SERIAL_SLAVE_ID,
+                        )
+                        errors["base"] = "unknown"
                 except Exception:  # allowed in config flow
                     _LOGGER.exception("Unexpected exception while connecting via TCP")
                     errors["base"] = "unknown"

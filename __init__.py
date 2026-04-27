@@ -1,5 +1,6 @@
 """The Huawei Solar integration."""
 
+import asyncio
 import logging
 
 from huawei_solar import (
@@ -55,6 +56,7 @@ from .update_coordinator import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+TCP_POST_CONNECT_DELAY_SECONDS = 1.0
 
 PLATFORMS: list[Platform] = [
     Platform.BUTTON,
@@ -103,6 +105,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: HuaweiSolarConfigEntry) 
                 port=entry.data[CONF_PORT],
                 unit_id=entry.data[CONF_SLAVE_IDS][0],
             )
+            await client.connect()
+            _LOGGER.debug(
+                "Waiting %.1fs after TCP connect to Huawei Solar device at %s:%s",
+                TCP_POST_CONNECT_DELAY_SECONDS,
+                entry.data[CONF_HOST],
+                entry.data[CONF_PORT],
+            )
+            await asyncio.sleep(TCP_POST_CONNECT_DELAY_SECONDS)
 
         primary_device = await create_device_instance(client)
 
